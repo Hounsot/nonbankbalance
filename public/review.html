@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Редактура · Вход</title>
+<style id="gate">
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:radial-gradient(#303133 1px,transparent 1px) center/24px 24px #151617;color:#fafafa;font:15px -apple-system,BlinkMacSystemFont,Arial,sans-serif}
+form{width:min(372px,92vw);padding:32px;background:#212224;border:1px solid #ffffff16;border-radius:26px;box-shadow:0 20px 64px #0004}
+svg{display:block;color:#ccc}
+h1{font-size:23px;letter-spacing:-.6px;margin:22px 0 24px}
+input,button{width:100%;height:46px;border-radius:13px;font:inherit;color:inherit}
+input{padding:0 14px;background:#171819;border:1px solid #ffffff20;outline:none}
+input:focus{border-color:#aaa}
+button{margin-top:12px;background:linear-gradient(#48494b,#38393a);font-weight:600;cursor:pointer;box-shadow:0 2px 4px #0003,inset 0 1px #ffffff18;border:1px solid #ffffff0f}
+button:hover{filter:brightness(1.12)}
+button:disabled{opacity:.6}
+p{margin:14px 0 0;color:#ffaaa4;font-size:14px}
+p:empty{display:none}
+</style></head>
+<body><form>
+<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="12" rx="4"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v3"/></svg>
+<h1>Вход в редактор</h1>
+<input aria-label="Пароль" placeholder="Пароль" type="password" autocomplete="current-password" required autofocus>
+<button>Войти</button><p role="alert"></p>
+</form>
+<script type="module">
+const cfg={"room":"f787ae690fe75f90da827d8440fb8085","salt":"3a6bf882aa8f583450ef23a183392274","hash":"4f2066f32b5c7d49"}
+const form=document.querySelector('form'), input=form.querySelector('input'), button=form.querySelector('button')
+const storage='nb-session-'+cfg.room+(cfg.url?'cloud':'local')
+const from64=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0))
+const encode=s=>new TextEncoder().encode(s)
+async function rpc(args,signal){
+  const res=await fetch(cfg.url+'/rest/v1/rpc/nb_review',{
+    method:'POST',headers:{apikey:cfg.apikey,'Content-Type':'application/json'},
+    body:JSON.stringify(args),signal,cache:'no-store'
+  })
+  if(!res.ok) throw Error('server')
+  return res.json()
+}
+async function open(saved){
+  if(button.disabled)return
+  button.disabled=true
+  button.textContent='Открываем…'
+  const error=form.querySelector('p')
+  error.textContent=''
+  try{
+    let key,token
+    if(cfg.url){
+      const session=await rpc(saved?{ticket:saved,restore:true}:{pass:input.value})
+      if(!session?.key) throw Error('denied')
+      token=session.token
+      key=from64(session.key)
+      window.reviewCloud=async(next,signal)=>{
+        const result=await rpc({ticket:token,proposal:next},signal)
+        if(result?.expired){sessionStorage.removeItem(storage);throw Error('Сеанс истёк. Обновите страницу для входа.')}
+        return result
+      }
+    }else if(saved)key=from64(saved)
+    else{
+      const k=await crypto.subtle.importKey('raw',encode(input.value),'PBKDF2',false,['deriveBits'])
+      key=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',salt:encode(cfg.salt),iterations:600000,hash:'SHA-256'},k,256))
+    }
+    const res=await fetch('./review.bin?v='+cfg.hash)
+    if(!res.ok)throw Error('download')
+    const bytes=new Uint8Array(await res.arrayBuffer())
+    const aes=await crypto.subtle.importKey('raw',key,'AES-GCM',false,['decrypt'])
+    const zip=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},aes,bytes.slice(12))
+    const page=new DOMParser().parseFromString(await new Response(new Blob([zip]).stream().pipeThrough(new DecompressionStream('gzip'))).text(),'text/html')
+    const script=document.createElement('script')
+    script.type='module'
+    script.textContent=page.querySelector('script[type=module]').textContent
+    sessionStorage.setItem(storage,token||btoa(String.fromCharCode(...key)))
+    input.value=''
+    const url=new URL(location.href)
+    if(!cfg.url){
+      url.search=new URLSearchParams(url.hash.slice(1)||url.search)
+      document.head.append(page.querySelector('meta[name=review-storage]'))
+    }
+    url.searchParams.set('review',cfg.room)
+    if(!cfg.url){url.hash=url.searchParams.toString();url.search=''}
+    history.replaceState(null,'',url)
+    document.title=page.title
+    document.querySelector('#gate').replaceWith(page.querySelector('style'))
+    document.body.replaceChildren(page.querySelector('#review-root'),script)
+  }catch(e){
+    const denied=e.message==='denied'||(!cfg.url&&e.name==='OperationError')
+    if(denied)sessionStorage.removeItem(storage)
+    error.textContent=denied?(saved?'Введите пароль заново':'Неверный пароль'):'Не удалось открыть редактор. Попробуйте ещё раз.'
+    input.select()
+    button.disabled=false
+    button.textContent='Войти'
+  }
+}
+form.onsubmit=e=>{e.preventDefault();return open()}
+const prior=sessionStorage.getItem(storage)
+if(prior)open(prior)
+</script></body></html>
